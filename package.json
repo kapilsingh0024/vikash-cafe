@@ -1,0 +1,19 @@
+{
+  "name": "zaika-restaurant-software",
+  "version": "1.4.0",
+  "type": "module",
+  "description": "Secure QR restaurant ordering, owner-controlled operations, staff-approved loyalty redemption, billing and best-seller analytics",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "SEED=1 node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "jspdf": "^4.2.1",
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

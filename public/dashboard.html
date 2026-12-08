@@ -1,0 +1,16 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Zaika Admin</title><link rel="stylesheet" href="/admin.css"></head><body><div id="app" hidden>
+<header><b>Zaika.</b><nav id="nav"></nav><span class="grow"></span><span id="who" class="mut"></span>
+<button class="btn sm" data-act="chpw">Change password</button><button class="btn sm" data-act="logout">Logout</button></header>
+<main id="main"></main></div>
+<dialog id="dlg"><h3 id="dt">Customer</h3>
+<label>Name *</label><input id="fn" maxlength="80"><label>Phone</label><input id="fp" maxlength="20"><label>Email</label><input id="fe" maxlength="120"><label>Notes</label><textarea id="fo" rows="2" maxlength="500"></textarea>
+<div class="bar"><button class="btn pri" data-act="saveC">Save</button><button class="btn" data-act="closeD">Cancel</button></div><p id="derr" class="err"></p></dialog>
+<dialog id="mdlg"><h3 id="mt">Add menu item</h3>
+<label>Item name *</label><input id="mn" maxlength="80" required placeholder="e.g. Paneer Tikka">
+<label>Category *</label><input id="mc" maxlength="40" required placeholder="e.g. Starters">
+<label>Price (₹, whole rupees) *</label><input id="mp" type="number" min="0" max="100000" step="1" required>
+<label>Allergens / notes</label><input id="ma" maxlength="100" placeholder="e.g. Contains dairy">
+<label>Spice level</label><select id="ms"><option value="0">Not spicy</option><option value="1">Mild</option><option value="2">Medium</option><option value="3">Hot</option></select><label>GST rate (%)</label><select id="mg"><option>0</option><option>5</option><option>12</option><option>18</option><option>28</option></select><label>Food type</label><select id="mf"><option value="veg">Veg</option><option value="nonveg">Non-Veg</option></select><label>HSN/SAC code</label><input id="mhsn" maxlength="20" placeholder="Optional code">
+<div class="bar"><button class="btn pri" data-act="saveM">Save item</button><button class="btn" data-act="closeM">Cancel</button></div><p id="merr" class="err"></p></dialog>
+<dialog id="invoicedlg" class="invoice-dialog"><div id="invoicecontent"></div></dialog>
+<script src="/jspdf.umd.min.js"></script></body></html>

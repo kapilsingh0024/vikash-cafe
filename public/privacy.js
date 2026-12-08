@@ -1,0 +1,3 @@
+fetch('/api/c/settings').then(r=>r.json()).then(x=>document.getElementById('notice').textContent=x.privacy_notice||'The restaurant uses order details to manage your order.').catch(()=>document.getElementById('notice').textContent='Unable to load the latest notice. Please ask restaurant staff.');
+const params=new URLSearchParams(location.search),fragment=new URLSearchParams(location.hash.slice(1)),table=params.get('table'),key=fragment.get('k')||params.get('k');
+if(table&&key)document.getElementById('back').href=`/menu.html?table=${encodeURIComponent(table)}#k=${encodeURIComponent(key)}`;

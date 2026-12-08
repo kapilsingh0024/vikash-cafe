@@ -1,0 +1,10 @@
+{
+  "name": "Zaika Restaurant",
+  "short_name": "Zaika",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#14110f",
+  "theme_color": "#ff6b2c",
+  "icons": [{"src":"/icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}

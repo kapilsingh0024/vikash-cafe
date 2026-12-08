@@ -1,0 +1,14 @@
+node_modules/
+.env
+.env.*
+!.env.example
+data/*
+!data/.gitkeep
+backups/*
+!backups/.gitkeep
+public/uploads/*
+!public/uploads/.gitkeep
+!public/uploads/restaurant-background.png
+!public/uploads/restaurant-logo.png
+!public/uploads/staff-background.png
+*.log

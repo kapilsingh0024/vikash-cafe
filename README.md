@@ -165,26 +165,24 @@ The generated invoice is a technical billing record, not a compliance certificat
 
 Public QR orders do not attach a guest-entered phone number to a CRM customer. Loyalty redemption from a guest QR order is disabled until phone ownership verification (OTP) is implemented and tested end-to-end. Existing CRM loyalty records remain available to authorized staff; do not re-enable public redemption based only on a typed phone number.
 
-## Render deployment (GitHub)
+## PostgreSQL mode and hosting configuration
 
-1. Push this clean project to a **private GitHub repository**. Do not commit `.env`, `data/`, `backups/`, database files, encryption keys or `node_modules/`.
-2. Create a Render **Web Service** from that repository. Build command: `npm ci`. Start command: `npm start`. Use Node 22.13 or newer.
-3. Attach a persistent disk mounted at `/var/data`. Add these environment variables in Render (never put secrets in source code):
+The app uses local SQLite when `DATABASE_URL` is unset. Setting `DATABASE_URL` selects PostgreSQL; `DB_PATH` is then ignored. PostgreSQL startup creates the schema and initial menu/tables when needed. This is a fresh-schema bootstrap, not a SQLite data-copy operation. Integration tests use an isolated schema and are skipped unless `TEST_DATABASE_URL` or `DATABASE_URL` is configured.
 
-   - `HOST=0.0.0.0`
-   - `PORT=10000` (Render normally supplies `PORT`; if it does, Render's value wins)
-   - `TRUST_PROXY=1`
-   - `COOKIE_SECURE=1`
-   - `DB_PATH=/var/data/zaika.db`
-   - `BACKUP_DIR=/var/data/backups`
-   - `UPLOAD_DIR=/var/data/uploads`
-   - `ADMIN_PASSWORD` = a unique, strong initial owner password (12+ characters)
-   - `PUBLIC_URL=https://YOUR-SERVICE.onrender.com` (or your custom HTTPS domain)
+For PostgreSQL hosting, add these environment variables through the hosting provider's secret/environment UI (never commit or paste secrets into source):
 
-4. Deploy and open `https://YOUR-DOMAIN/admin/<ADMIN_PATH_TOKEN>`. Print table QR cards from Owner → Tables / QR. Each QR points only to the customer menu (`/menu.html`); the admin route is separate.
-5. Keep the persistent disk attached. The SQLite database, encryption key, backups and uploaded images must remain on persistent storage. Back up the disk off-site too.
+- `DATABASE_URL` = private PostgreSQL connection string (Neon requires SSL)
+- `ADMIN_PASSWORD` = strong initial owner password (12+ characters)
+- `ADMIN_PATH_TOKEN` = unique random 32-128 character URL-safe value
+- `APP_SECRET_KEY` = stable randomly generated value of at least 32 bytes; preserve it across restarts or encrypted integration credentials cannot be decrypted
+- `HOST=0.0.0.0`, `TRUST_PROXY=1`, and the host-provided `PORT`
+- `PUBLIC_URL=https://YOUR-SERVICE-DOMAIN`
 
-**Important:** Render free web services may sleep and their local filesystem is not durable. Use a paid service with a persistent disk for live restaurant operations. Do not run multiple instances against the same SQLite file. Set a strong owner password, enable HTTPS, and rotate any credentials that were previously shared or committed.
+Generate secret values locally and enter them directly in the hosting UI; do not print or share them in logs. PostgreSQL mode stores uploaded backgrounds/logos in the database, so they do not depend on a local persistent disk. SQLite-only `UPLOAD_DIR`, `DB_PATH`, and `BACKUP_DIR` settings do not provide PostgreSQL persistence.
+
+The in-app backup action is deliberately unavailable in PostgreSQL mode and reports that status in Owner → Settings. Configure provider-managed PostgreSQL backups and verify a restore independently before storing important data. A server-local backup folder is not a PostgreSQL backup strategy. This configuration section is not a deployment verification or availability claim.
+
+For a local PostgreSQL integration run, set `TEST_DATABASE_URL` and `PGSSL=0` for a trusted local database, then run `npm run test:postgres`. Without a database URL, the PostgreSQL integration test is skipped and `npm test` exercises the SQLite smoke suite.
 
 ## December 8, 2026 security follow-up
 

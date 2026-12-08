@@ -6,11 +6,13 @@
   "scripts": {
     "start": "node server.js",
     "seed": "SEED=1 node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:postgres": "node --test test/postgres.integration.test.js"
   },
   "dependencies": {
     "dotenv": "^18.0.10",
     "jspdf": "^4.2.1",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4"
   },
   "engines": {

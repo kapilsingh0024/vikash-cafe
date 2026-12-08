@@ -12,3 +12,6 @@ public/uploads/*
 !public/uploads/restaurant-logo.png
 !public/uploads/staff-background.png
 *.log
+*.db-shm
+*.db-wal
+.DS_Store

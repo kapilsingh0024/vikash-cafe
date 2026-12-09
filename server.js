@@ -43,6 +43,7 @@ const settingsContext = new AsyncLocalStorage();
 await db.exec(`
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN('admin','staff')), role_key TEXT NOT NULL DEFAULT 'waiter', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created BIGINT, expires BIGINT, last_seen BIGINT);
+CREATE TABLE IF NOT EXISTS push_tokens(id INTEGER PRIMARY KEY, fcm_token TEXT NOT NULL UNIQUE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE, updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP, user TEXT, action TEXT, detail TEXT, ip TEXT);
 CREATE TABLE IF NOT EXISTS customers(id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT UNIQUE, email TEXT, notes TEXT DEFAULT '', visits INTEGER DEFAULT 0, total_spent REAL DEFAULT 0, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS ix_c_name ON customers(lower(name));
@@ -75,6 +76,23 @@ CREATE TABLE IF NOT EXISTS loyalty_redemption_requests(id INTEGER PRIMARY KEY, c
 `);
 await db.exec('CREATE TABLE IF NOT EXISTS assets(name TEXT PRIMARY KEY,mime TEXT NOT NULL,body BYTEA NOT NULL,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
 const tx = fn => db.transaction(fn);
+let firebaseMessaging = null;
+const fcmCredentials = {
+  projectId: E.FCM_PROJECT_ID,
+  clientEmail: E.FCM_CLIENT_EMAIL,
+  privateKey: E.FCM_PRIVATE_KEY?.replace(/\\n/g, '\n')
+};
+if (Object.values(fcmCredentials).some(Boolean)) {
+  if (!Object.values(fcmCredentials).every(Boolean)) {
+    throw new Error('FCM_PROJECT_ID, FCM_CLIENT_EMAIL, and FCM_PRIVATE_KEY must all be configured');
+  }
+  const [{ cert, initializeApp }, { getMessaging }] = await Promise.all([
+    import('firebase-admin/app'),
+    import('firebase-admin/messaging')
+  ]);
+  const app = initializeApp({ credential: cert(fcmCredentials) }, 'zaika-staff-push');
+  firebaseMessaging = getMessaging(app);
+}
 // Owner-managed integration secrets are encrypted at rest with AES-256-GCM.
 // The private key is generated once in the protected data directory (0600).
 const secretKeyFile = path.join(dataDir, '.zaika-secrets.key');
@@ -244,6 +262,39 @@ const ROLE_ACCESS = {
   floor: ['owner','manager','waiter'], orders: ['owner','manager','waiter','kitchen'],
   kitchen: ['owner','manager','kitchen'], waiter: ['owner','manager','waiter']
 };
+async function sendStaffPush(event, title, body, roles, data = {}) {
+  if (!firebaseMessaging) return;
+  try {
+    const roleMarks = roles.map(() => '?').join(',');
+    const rows = await db.prepare(
+      `SELECT p.id,p.fcm_token FROM push_tokens p JOIN users u ON u.id=p.user_id WHERE u.role_key IN (${roleMarks})`
+    ).all(...roles);
+    for (let start = 0; start < rows.length; start += 500) {
+      const batch = rows.slice(start, start + 500);
+      const response = await firebaseMessaging.sendEachForMulticast({
+        tokens: batch.map(row => row.fcm_token),
+        notification: { title, body },
+        data: Object.fromEntries(Object.entries({ event, ...data }).map(([key, value]) => [key, String(value)])),
+        android: {
+          priority: 'high',
+          notification: { channelId: 'zaika_alerts', sound: 'default' }
+        }
+      });
+      for (let index = 0; index < response.responses.length; index++) {
+        const result = response.responses[index];
+        if (result.success) continue;
+        const code = result.error?.code || 'unknown';
+        if (['messaging/invalid-registration-token', 'messaging/registration-token-not-registered'].includes(code)) {
+          await db.prepare('DELETE FROM push_tokens WHERE id=?').run(batch[index].id);
+        } else {
+          console.error('FCM notification delivery failed:', code);
+        }
+      }
+    }
+  } catch (error) {
+    console.error('FCM notification delivery failed:', error);
+  }
+}
 const orderItems = async id => await db.prepare('SELECT name,price,qty,gst_rate,hsn_code FROM order_items WHERE order_id=?').all(id);
 const csvEsc = v => { v = String(v ?? ''); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
 function parseCSV(t) { const rows = []; let r = [], f = '', q = false;
@@ -267,7 +318,21 @@ R('POST', '/api/login', 'public', async ({ b, ip, res }) => {
   const permissions = await db.prepare('SELECT can_redeem_loyalty FROM users WHERE id=?').get(row.id);
   return { username: row.username, role: row.role_key, staff_theme:await setting('staff_theme','amber'), can_redeem_loyalty: !!permissions?.can_redeem_loyalty };
 });
-R('POST', '/api/logout', 'authenticated', async ({ user, res, ip }) => { await db.prepare('DELETE FROM sessions WHERE token_hash=?').run(user.th); setCookie(res, '', 0); await audit(user.username, 'logout', '', ip); return { ok: true }; });
+R('POST', '/api/logout', 'authenticated', async ({ user, res, ip }) => { await db.prepare('DELETE FROM push_tokens WHERE session_hash=?').run(user.th); await db.prepare('DELETE FROM sessions WHERE token_hash=?').run(user.th); setCookie(res, '', 0); await audit(user.username, 'logout', '', ip); return { ok: true }; });
+R('POST', '/api/push/register', 'authenticated', async ({ b, user }) => {
+  const token = str(b.token, 4096, true);
+  if (token.length < 20) throw bad('Invalid FCM token');
+  await db.prepare(`INSERT INTO push_tokens(fcm_token,user_id,session_hash,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP)
+    ON CONFLICT(fcm_token) DO UPDATE SET user_id=excluded.user_id,session_hash=excluded.session_hash,updated_at=CURRENT_TIMESTAMP`)
+    .run(token, user.id, user.th);
+  return { ok: true };
+});
+R('POST', '/api/push/unregister', 'authenticated', async ({ b, user }) => {
+  const token = str(b.token, 4096, true);
+  if (token.length < 20) throw bad('Invalid FCM token');
+  await db.prepare('DELETE FROM push_tokens WHERE fcm_token=? AND session_hash=?').run(token, user.th);
+  return { ok: true };
+});
 R('GET', '/api/me', 'authenticated', async ({ user }) => ({ username: user.username, role: user.role, kitchen_enabled: await setting('kitchen_enabled','1') === '1', inventory_enabled: await setting('inventory_enabled','1') === '1', staff_background_image: await setting('staff_background_visible','1') === '1' ? await setting('staff_background_image','') : '', staff_background_visibility:Number(await setting('staff_background_visibility','70')), staff_theme:await setting('staff_theme','amber'), can_redeem_loyalty: !!user.can_redeem_loyalty }));
 R('POST', '/api/me/password', 'authenticated', async ({ b, user, ip, res }) => {
   const row = await db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
@@ -387,17 +452,27 @@ R('POST', '/api/orders/(\\d+)/pick', 'waiter', async ({ m, user, ip }) => await 
   await audit(user.username,'order_picked',id,ip);
   return {ok:true,picked_by:user.username};
 }));
-R('PATCH', '/api/orders/(\\d+)', 'kitchen', async ({ m, b, user, ip }) => { if(await setting('kitchen_enabled','1')!=='1') throw err(403,'Kitchen operations are disabled by the owner'); return await tx(async () => { const id=+m[1], status=oneOf(b.status,['new','cooking','ready','served']); const order=await db.prepare("SELECT * FROM orders WHERE id=? AND status!='void' FOR UPDATE").get(id); if(!order) throw err(404,'Open order not found');
-  if(order.status==='paid') {
-    if(status!=='served') throw err(409,'Paid orders can only be marked delivered');
-    await db.prepare('UPDATE orders SET served_at=COALESCE(served_at,CURRENT_TIMESTAMP) WHERE id=?').run(id);
-    await audit(user.username,'order_delivered',id,ip);
-    return {ok:true};
-  }
-  const nextStatus={new:'cooking',cooking:'ready',ready:'served',served:null};
-  if(nextStatus[order.status]!==status) throw err(409,'Invalid order status transition');
-  if(await setting('inventory_enabled','1')==='1' && status==='cooking'&&!order.stock_deducted){ const lines=await db.prepare('SELECT oi.item_id,oi.qty,r.inventory_id,r.quantity,i.name,i.quantity AS stock FROM order_items oi JOIN recipes r ON r.menu_id=oi.item_id JOIN inventory i ON i.id=r.inventory_id WHERE oi.order_id=? ORDER BY i.id FOR UPDATE OF i').all(id); for(const x of lines) if(x.stock < x.quantity * (await db.prepare('SELECT qty FROM order_items WHERE order_id=? AND item_id=?').get(id,x.item_id)).qty) throw bad(`Insufficient stock: ${x.name}`); for(const x of lines){const q=x.quantity*(await db.prepare('SELECT qty FROM order_items WHERE order_id=? AND item_id=?').get(id,x.item_id)).qty; await db.prepare('UPDATE inventory SET quantity=quantity-?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(q,x.inventory_id); await db.prepare('INSERT INTO stock_moves(inventory_id,change_qty,reason,reference,user) VALUES(?,?,?,?,?)').run(x.inventory_id,-q,'Order consumption',String(id),user.username);} await db.prepare('UPDATE orders SET stock_deducted=1 WHERE id=?').run(id); }
-  await db.prepare("UPDATE orders SET status=?,served_at=CASE WHEN ?='served' THEN COALESCE(served_at,CURRENT_TIMESTAMP) ELSE served_at END WHERE id=?").run(status,status,id); await audit(user.username,'order_status',`${id}:${status}`,ip); return {ok:true}; }); });
+R('PATCH', '/api/orders/(\\d+)', 'kitchen', async ({ m, b, user, ip }) => {
+  if(await setting('kitchen_enabled','1')!=='1') throw err(403,'Kitchen operations are disabled by the owner');
+  const id = +m[1], status = oneOf(b.status,['new','cooking','ready','served']);
+  const result = await tx(async () => {
+    const order=await db.prepare("SELECT * FROM orders WHERE id=? AND status!='void' FOR UPDATE").get(id);
+    if(!order) throw err(404,'Open order not found');
+    if(order.status==='paid') {
+      if(status!=='served') throw err(409,'Paid orders can only be marked delivered');
+      await db.prepare('UPDATE orders SET served_at=COALESCE(served_at,CURRENT_TIMESTAMP) WHERE id=?').run(id);
+      await audit(user.username,'order_delivered',id,ip);
+      return {ok:true};
+    }
+    const nextStatus={new:'cooking',cooking:'ready',ready:'served',served:null};
+    if(nextStatus[order.status]!==status) throw err(409,'Invalid order status transition');
+    if(await setting('inventory_enabled','1')==='1' && status==='cooking'&&!order.stock_deducted){ const lines=await db.prepare('SELECT oi.item_id,oi.qty,r.inventory_id,r.quantity,i.name,i.quantity AS stock FROM order_items oi JOIN recipes r ON r.menu_id=oi.item_id JOIN inventory i ON i.id=r.inventory_id WHERE oi.order_id=? ORDER BY i.id FOR UPDATE OF i').all(id); for(const x of lines) if(x.stock < x.quantity * (await db.prepare('SELECT qty FROM order_items WHERE order_id=? AND item_id=?').get(id,x.item_id)).qty) throw bad(`Insufficient stock: ${x.name}`); for(const x of lines){const q=x.quantity*(await db.prepare('SELECT qty FROM order_items WHERE order_id=? AND item_id=?').get(id,x.item_id)).qty; await db.prepare('UPDATE inventory SET quantity=quantity-?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(q,x.inventory_id); await db.prepare('INSERT INTO stock_moves(inventory_id,change_qty,reason,reference,user) VALUES(?,?,?,?,?)').run(x.inventory_id,-q,'Order consumption',String(id),user.username);} await db.prepare('UPDATE orders SET stock_deducted=1 WHERE id=?').run(id); }
+    await db.prepare("UPDATE orders SET status=?,served_at=CASE WHEN ?='served' THEN COALESCE(served_at,CURRENT_TIMESTAMP) ELSE served_at END WHERE id=?").run(status,status,id); await audit(user.username,'order_status',`${id}:${status}`,ip); return {ok:true};
+  });
+  await sendStaffPush('kitchen_update', 'Kitchen update', `Order #${id} is now ${status}`,
+    ['owner','manager','waiter','kitchen'], { orderId:id, status });
+  return result;
+});
 R('POST', '/api/tables/(\\d+)/history/clear', 'waiter', async ({ m, user, ip }) => await tx(async () => {
   const id=+m[1], table=await db.prepare('SELECT session_open FROM tables_ WHERE id=?').get(id);
   if(!table) throw err(404,'Table not found');
@@ -635,24 +710,31 @@ const tableOf = async (id, token) => {
 R('GET', '/api/c/menu', 'public', async () => await db.prepare('SELECT id,name,category,price,allergens,spice,food_type FROM menu WHERE active=1').all());
 R('GET', '/api/c/settings', 'public', async () => ({restaurant_name:await setting('restaurant_name','Zaika Restaurant'),privacy_notice:await setting('privacy_notice','Your details are used to manage your order.'),upi_enabled:await setting('upi_enabled','0')==='1',background_image:await setting('background_visible','1')==='1'?await setting('background_image',''):'',background_visibility:Number(await setting('background_visibility','70')),customer_theme:await setting('customer_theme','amber'),loyalty_min_redeem_points:Number(await setting('loyalty_min_redeem_points','100')),loyalty_point_value:Number(await setting('loyalty_point_value','0.50')) }));
 // Table-wide paid-order history is intentionally not exposed: a printed QR is shared by every guest at the table.
-R('POST', '/api/c/orders', 'public', async ({ b }) => await tx(async () => {
-  const t = await tableOf(b.table,b.k);
-  if (!t.session_open) throw err(403,'This table is not open yet. Please ask staff to open it.');
-  if(limited('table-order:'+t.id,20,60e3)) throw err(429,'Too many order attempts for this table. Please wait a minute.');
-  const openCount=(await db.prepare("SELECT COUNT(*) n FROM orders WHERE table_id=? AND status NOT IN ('paid','void')").get(t.id)).n;
-  if (openCount >= 6) throw err(429, 'Too many open orders on this table');
-  if(openCount&&!await db.prepare("SELECT 1 FROM orders WHERE table_id=? AND picked_at IS NOT NULL AND status NOT IN ('paid','void') LIMIT 1").get(t.id)) throw err(409,'Please wait for a waiter to accept the current order before adding more');
-  if (!Array.isArray(b.items) || !b.items.length || b.items.length > 30) throw bad('Invalid order');
-  const name = str(b.name, 80) || 'Guest';
-  // Never bind a guest-supplied phone number to a CRM identity. OTP verification is not implemented.
-  const cid = null;
-  const tok = rnd(24), id = Number((await db.prepare('INSERT INTO orders(table_id,customer_id,customer_name,token) VALUES(?,?,?,?)').run(t.id, cid, name, tok)).lastInsertRowid);
-  let total = 0; const seen = new Set();
-  for (const it of b.items) { const mid = int(it?.id, 1, 1e9), q = int(it?.qty, 1, 20); if (seen.has(mid)) throw bad('Duplicate item'); seen.add(mid);
-    const mi = await db.prepare('SELECT * FROM menu WHERE id=? AND active=1').get(mid); if (!mi) throw bad('Unknown item');
-    await db.prepare('INSERT INTO order_items(order_id,item_id,name,price,qty,gst_rate,hsn_code) VALUES(?,?,?,?,?,?,?)').run(id, mi.id, mi.name, mi.price, q, mi.gst_rate, mi.hsn_code||''); total += mi.price * q; }
-  await db.prepare('UPDATE orders SET total=? WHERE id=?').run(money(total),id); return { id, token: tok, total:money(total), discount:0, timer_expires_at:null, timer_duration_seconds:900 };
-}));
+R('POST', '/api/c/orders', 'public', async ({ b }) => {
+  const result = await tx(async () => {
+    const t = await tableOf(b.table,b.k);
+    if (!t.session_open) throw err(403,'This table is not open yet. Please ask staff to open it.');
+    if(limited('table-order:'+t.id,20,60e3)) throw err(429,'Too many order attempts for this table. Please wait a minute.');
+    const openCount=(await db.prepare("SELECT COUNT(*) n FROM orders WHERE table_id=? AND status NOT IN ('paid','void')").get(t.id)).n;
+    if (openCount >= 6) throw err(429, 'Too many open orders on this table');
+    if(openCount&&!await db.prepare("SELECT 1 FROM orders WHERE table_id=? AND picked_at IS NOT NULL AND status NOT IN ('paid','void') LIMIT 1").get(t.id)) throw err(409,'Please wait for a waiter to accept the current order before adding more');
+    if (!Array.isArray(b.items) || !b.items.length || b.items.length > 30) throw bad('Invalid order');
+    const name = str(b.name, 80) || 'Guest';
+    // Never bind a guest-supplied phone number to a CRM identity. OTP verification is not implemented.
+    const cid = null;
+    const tok = rnd(24), id = Number((await db.prepare('INSERT INTO orders(table_id,customer_id,customer_name,token) VALUES(?,?,?,?)').run(t.id, cid, name, tok)).lastInsertRowid);
+    let total = 0; const seen = new Set();
+    for (const it of b.items) { const mid = int(it?.id, 1, 1e9), q = int(it?.qty, 1, 20); if (seen.has(mid)) throw bad('Duplicate item'); seen.add(mid);
+      const mi = await db.prepare('SELECT * FROM menu WHERE id=? AND active=1').get(mid); if (!mi) throw bad('Unknown item');
+      await db.prepare('INSERT INTO order_items(order_id,item_id,name,price,qty,gst_rate,hsn_code) VALUES(?,?,?,?,?,?,?)').run(id, mi.id, mi.name, mi.price, q, mi.gst_rate, mi.hsn_code||''); total += mi.price * q; }
+    await db.prepare('UPDATE orders SET total=? WHERE id=?').run(money(total),id);
+    return { id, token: tok, total:money(total), discount:0, timer_expires_at:null, timer_duration_seconds:900, table_label:t.label };
+  });
+  await sendStaffPush('new_order', 'New order', `${result.table_label} · Order #${result.id}`,
+    ['owner','manager','waiter','kitchen'], { orderId:result.id, table:result.table_label });
+  const { table_label, ...response } = result;
+  return response;
+});
 R('GET', '/api/c/orders/(\\d+)', 'public', async ({ m, q, req }) => { const o = await orderOf(m[1], req.headers['x-order-token']); const rr=await db.prepare('SELECT status,points,discount FROM loyalty_redemption_requests WHERE order_id=?').get(o.id); const customer=o.customer_id?await db.prepare('SELECT name,phone FROM customers WHERE id=?').get(o.customer_id):null; return { id: o.id, status: o.status, total: o.total, discount:o.discount||0, loyalty_redeemed:o.loyalty_redeemed||0, loyalty_discount:o.loyalty_discount||0, loyalty_request:null, loyalty_eligible:false, customer_name:o.customer_name||'Guest', pay_method: o.pay_method, picked_at:o.picked_at, served_at:o.served_at, timer_expires_at:o.timer_expires_at, timer_remaining_seconds:o.picked_at && o.status!=='paid' ? Math.max(0,Math.ceil((Date.parse(o.timer_expires_at||'')-Date.now())/1000)) : null, items: await orderItems(o.id) }; });
 R('POST', '/api/c/history', 'public', async ({b}) => {
   const table=await tableOf(b.table,b.k);
@@ -673,7 +755,13 @@ R('GET', '/api/c/invoice/(\\d+)', 'public', async ({m,q,req}) => { const o=await
 R('POST', '/api/c/loyalty/redeem-request', 'public', async () => { throw err(403, 'Loyalty redemption is disabled until phone ownership verification (OTP) is implemented'); });
 R('POST', '/api/c/pay-request', 'public', async ({ b }) => { const o = await orderOf(b.order_id, b.t); if (o.status === 'paid' || o.status === 'void') throw err(409,'Order is already closed'); if(limited('payreq:'+o.id,30,10*60e3)) throw err(429,'Payment request limit reached for this order'); const method = oneOf(b.method, ['cash']);
   await db.prepare('UPDATE orders SET pay_method=? WHERE id=?').run(method, o.id);
-  if (!await db.prepare('SELECT 1 x FROM calls WHERE table_id=? AND kind=? AND resolved=0').get(o.table_id, 'pay:' + method)) await db.prepare('INSERT INTO calls(table_id,kind) VALUES(?,?)').run(o.table_id, 'pay:' + method); return { ok: true }; });
+  const callExists = await db.prepare('SELECT 1 x FROM calls WHERE table_id=? AND kind=? AND resolved=0').get(o.table_id, 'pay:' + method);
+  if (!callExists) {
+    await db.prepare('INSERT INTO calls(table_id,kind) VALUES(?,?)').run(o.table_id, 'pay:' + method);
+    await sendStaffPush('table_call', 'Payment requested', `Table ${o.table_id} requested ${method} payment`,
+      ['owner','manager','waiter'], { orderId:o.id, tableId:o.table_id });
+  }
+  return { ok: true }; });
 R('POST', '/api/c/reviews', 'public', async ({ b }) => { const o = await orderOf(b.order_id, b.t); if (o.status !== 'paid') throw bad('You can review after payment');
   await db.prepare('INSERT INTO reviews(order_id,rating,comment) VALUES(?,?,?)').run(o.id, int(b.rating, 1, 5), str(b.comment, 500) || ''); return { ok: true }; });
 

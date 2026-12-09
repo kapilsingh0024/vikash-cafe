@@ -382,7 +382,7 @@ R('POST', '/api/orders/(\\d+)/pick', 'waiter', async ({ m, user, ip }) => await 
     if(order.picked_by!==user.username) throw err(409,`Already picked by ${order.picked_by}`);
     return {ok:true,picked_by:order.picked_by};
   }
-  const r=await db.prepare("UPDATE orders SET picked_by=?,picked_at=CURRENT_TIMESTAMP WHERE id=? AND status='new' AND picked_at IS NULL").run(user.username,id);
+  const r=await db.prepare("UPDATE orders SET picked_by=?,picked_at=CURRENT_TIMESTAMP,timer_expires_at=? WHERE id=? AND status='new' AND picked_at IS NULL").run(user.username,new Date(Date.now()+15*60*1000).toISOString(),id);
   if(!r.changes) throw err(409,'Order was picked by another staff member');
   await audit(user.username,'order_picked',id,ip);
   return {ok:true,picked_by:user.username};
@@ -412,7 +412,7 @@ R('GET', '/api/calls', 'floor', async () => await db.prepare('SELECT id,table_id
 R('PATCH', '/api/calls/(\\d+)', 'floor', async ({ m }) => { await db.prepare('UPDATE calls SET resolved=1 WHERE id=?').run(+m[1]); return { ok: true }; });
 R('GET', '/api/bill/(\\d+)', 'floor', async ({ m }) => { const os = await db.prepare("SELECT id,total,pay_method FROM orders WHERE table_id=? AND status NOT IN ('paid','void')").all(+m[1]); return { total: os.reduce((s, o) => s + o.total, 0), requested: os.find(o => o.pay_method)?.pay_method || null }; });
 R('POST', '/api/tables/(\\d+)/pay', 'floor', async ({ m, b, user, ip }) => await tx(async () => {   // ONLY staff can confirm payment
-  const method = oneOf(b.method, ['cash', 'bank', 'card']), tip = b.tip == null ? 0 : int(b.tip, 0, 100000);
+  const method = oneOf(b.method, ['cash']), tip = b.tip == null ? 0 : int(b.tip, 0, 100000);
   const os = await db.prepare("SELECT * FROM orders WHERE table_id=? AND status NOT IN ('paid','void') ORDER BY id FOR UPDATE").all(+m[1]); let sum = 0, first = true;
   for (const o of os) { await db.prepare("UPDATE orders SET status='paid' WHERE id=?").run(o.id); sum += o.total;
     const pay=await db.prepare('INSERT INTO payments(order_id,method,amount,tip,confirmed_by) VALUES(?,?,?,?,?)').run(o.id, method, o.total, first ? tip : 0, user.username);
@@ -610,13 +610,13 @@ R('GET', '/api/backups', 'owner', async () => POSTGRES
   : {supported:true,backend:'SQLite',enabled:await setting('backup_enabled','1')==='1',last:await setting('backup_last','Never'),files:fs.existsSync(backupDir)?fs.readdirSync(backupDir).filter(x=>x.endsWith('.db')).length:0,error:await setting('backup_error',''),path:'backups/ (server-local)'});
 R('POST', '/api/backups/run', 'owner', async ({user,ip}) => { if(POSTGRES) throw err(503,'In-app backups are disabled for PostgreSQL. Configure provider-managed backups.'); const ok=await createBackup(); if(!ok) throw err(503,'Backup failed: '+await setting('backup_error','unknown error')); await audit(user.username,'backup_manual','database backup',ip); return {ok:true}; });
 R('POST', '/api/c/upi-link', 'public', async ({b,req}) => {
-  if(await setting('upi_enabled','0')!=='1') throw err(403,'Online UPI is not enabled by restaurant');
+  if(await setting('upi_enabled','0')!=='1') throw err(403,'Online Pay (Razorpay) is not enabled by restaurant');
   if(!await secretGet('RAZORPAY_KEY_ID')||!await secretGet('RAZORPAY_KEY_SECRET')) throw err(503,'Gateway setup is incomplete. Ask restaurant owner.');
   const o=await orderOf(b.order_id,b.t); if(['paid','void'].includes(o.status)) throw err(409,'Order is already closed');
-  const existing=await db.prepare("SELECT * FROM payment_links WHERE order_id=? AND status='created' ORDER BY id DESC LIMIT 1").get(o.id); if(existing) return {url:existing.short_url};
+  const existing=await db.prepare("SELECT * FROM payment_links WHERE order_id=? AND status='created' ORDER BY id DESC LIMIT 1").get(o.id); if(existing) { await db.prepare("UPDATE orders SET pay_method='online' WHERE id=?").run(o.id); return {url:existing.short_url}; }
   const auth=Buffer.from(await secretGet('RAZORPAY_KEY_ID')+':'+await secretGet('RAZORPAY_KEY_SECRET')).toString('base64');
   const table=await db.prepare('SELECT token FROM tables_ WHERE id=?').get(o.table_id); const origin=await secretGet('PUBLIC_URL')||`${req.headers['x-forwarded-proto']||'https'}://${req.headers.host}`; const callback=`${origin}/menu.html?table=${o.table_id}#k=${encodeURIComponent(table.token)}`; const link=await sendHttpsJson('https://api.razorpay.com/v1/payment_links','POST',{Authorization:'Basic '+auth},{amount:Math.round(o.total*100),currency:'INR',accept_partial:false,description:`Zaika order #${o.id}`,reference_id:`zaika-order-${o.id}`,customer:{name:o.customer_name||'Guest'},notify:{sms:false,email:false},reminder_enable:false,callback_url:callback,callback_method:'get',notes:{order_id:String(o.id)}});
-  await db.prepare('INSERT INTO payment_links(order_id,provider,provider_id,short_url) VALUES(?,?,?,?)').run(o.id,'razorpay',link.id,link.short_url); return {url:link.short_url};
+  await db.prepare('INSERT INTO payment_links(order_id,provider,provider_id,short_url) VALUES(?,?,?,?)').run(o.id,'razorpay',link.id,link.short_url); await db.prepare("UPDATE orders SET pay_method='online' WHERE id=?").run(o.id); return {url:link.short_url};
 });
 R('POST', '/api/razorpay/webhook', 'public', async ({req,rawBody}) => {
   const secret=await secretGet('RAZORPAY_WEBHOOK_SECRET'); if(!secret) throw err(503,'Webhook secret is not configured');
@@ -646,14 +646,14 @@ R('POST', '/api/c/orders', 'public', async ({ b }) => await tx(async () => {
   const name = str(b.name, 80) || 'Guest';
   // Never bind a guest-supplied phone number to a CRM identity. OTP verification is not implemented.
   const cid = null;
-  const tok = rnd(24), timerExpiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString(), id = Number((await db.prepare('INSERT INTO orders(table_id,customer_id,customer_name,token,timer_expires_at) VALUES(?,?,?,?,?)').run(t.id, cid, name, tok, timerExpiresAt)).lastInsertRowid);
+  const tok = rnd(24), id = Number((await db.prepare('INSERT INTO orders(table_id,customer_id,customer_name,token) VALUES(?,?,?,?)').run(t.id, cid, name, tok)).lastInsertRowid);
   let total = 0; const seen = new Set();
   for (const it of b.items) { const mid = int(it?.id, 1, 1e9), q = int(it?.qty, 1, 20); if (seen.has(mid)) throw bad('Duplicate item'); seen.add(mid);
     const mi = await db.prepare('SELECT * FROM menu WHERE id=? AND active=1').get(mid); if (!mi) throw bad('Unknown item');
     await db.prepare('INSERT INTO order_items(order_id,item_id,name,price,qty,gst_rate,hsn_code) VALUES(?,?,?,?,?,?,?)').run(id, mi.id, mi.name, mi.price, q, mi.gst_rate, mi.hsn_code||''); total += mi.price * q; }
-  await db.prepare('UPDATE orders SET total=? WHERE id=?').run(money(total),id); return { id, token: tok, total:money(total), discount:0, timer_expires_at:timerExpiresAt, timer_duration_seconds:900 };
+  await db.prepare('UPDATE orders SET total=? WHERE id=?').run(money(total),id); return { id, token: tok, total:money(total), discount:0, timer_expires_at:null, timer_duration_seconds:900 };
 }));
-R('GET', '/api/c/orders/(\\d+)', 'public', async ({ m, q, req }) => { const o = await orderOf(m[1], req.headers['x-order-token']); const rr=await db.prepare('SELECT status,points,discount FROM loyalty_redemption_requests WHERE order_id=?').get(o.id); const customer=o.customer_id?await db.prepare('SELECT name,phone FROM customers WHERE id=?').get(o.customer_id):null; return { id: o.id, status: o.status, total: o.total, discount:o.discount||0, loyalty_redeemed:o.loyalty_redeemed||0, loyalty_discount:o.loyalty_discount||0, loyalty_request:null, loyalty_eligible:false, customer_name:o.customer_name||'Guest', pay_method: o.pay_method, picked_at:o.picked_at, served_at:o.served_at, timer_expires_at:o.timer_expires_at, timer_remaining_seconds:Math.max(0,Math.ceil((Date.parse(o.timer_expires_at||'')-Date.now())/1000)), items: await orderItems(o.id) }; });
+R('GET', '/api/c/orders/(\\d+)', 'public', async ({ m, q, req }) => { const o = await orderOf(m[1], req.headers['x-order-token']); const rr=await db.prepare('SELECT status,points,discount FROM loyalty_redemption_requests WHERE order_id=?').get(o.id); const customer=o.customer_id?await db.prepare('SELECT name,phone FROM customers WHERE id=?').get(o.customer_id):null; return { id: o.id, status: o.status, total: o.total, discount:o.discount||0, loyalty_redeemed:o.loyalty_redeemed||0, loyalty_discount:o.loyalty_discount||0, loyalty_request:null, loyalty_eligible:false, customer_name:o.customer_name||'Guest', pay_method: o.pay_method, picked_at:o.picked_at, served_at:o.served_at, timer_expires_at:o.timer_expires_at, timer_remaining_seconds:o.picked_at && o.status!=='paid' ? Math.max(0,Math.ceil((Date.parse(o.timer_expires_at||'')-Date.now())/1000)) : null, items: await orderItems(o.id) }; });
 R('POST', '/api/c/history', 'public', async ({b}) => {
   const table=await tableOf(b.table,b.k);
   if(!Array.isArray(b.orders)||b.orders.length>20) throw bad('Invalid history request');
@@ -671,7 +671,7 @@ R('POST', '/api/c/history', 'public', async ({b}) => {
 R('GET', '/api/c/table-bill', 'public', async ({ q, req }) => { const table = await tableOf(q.get('table'),req.headers['x-table-token'] || q.get('k')); const orders = await db.prepare("SELECT id,status,total,created_at FROM orders WHERE table_id=? AND status NOT IN ('paid','void') ORDER BY id").all(table.id); return { orders, total: orders.reduce((n,o)=>n+o.total,0) }; });
 R('GET', '/api/c/invoice/(\\d+)', 'public', async ({m,q,req}) => { const o=await orderOf(m[1],req.headers['x-order-token']); if(o.status!=='paid') throw err(409,'Invoice is available after payment confirmation'); const inv=await db.prepare('SELECT * FROM invoices WHERE order_id=?').get(o.id); if(!inv) throw err(404,'Invoice not available'); return {...inv,items:await orderItems(o.id),customer_name:o.customer_name,table_id:o.table_id}; });
 R('POST', '/api/c/loyalty/redeem-request', 'public', async () => { throw err(403, 'Loyalty redemption is disabled until phone ownership verification (OTP) is implemented'); });
-R('POST', '/api/c/pay-request', 'public', async ({ b }) => { const o = await orderOf(b.order_id, b.t); if (o.status === 'paid' || o.status === 'void') throw err(409,'Order is already closed'); if(limited('payreq:'+o.id,5,10*60e3)) throw err(429,'Payment request limit reached for this order'); const method = oneOf(b.method, ['cash', 'bank', 'card']);
+R('POST', '/api/c/pay-request', 'public', async ({ b }) => { const o = await orderOf(b.order_id, b.t); if (o.status === 'paid' || o.status === 'void') throw err(409,'Order is already closed'); if(limited('payreq:'+o.id,30,10*60e3)) throw err(429,'Payment request limit reached for this order'); const method = oneOf(b.method, ['cash']);
   await db.prepare('UPDATE orders SET pay_method=? WHERE id=?').run(method, o.id);
   if (!await db.prepare('SELECT 1 x FROM calls WHERE table_id=? AND kind=? AND resolved=0').get(o.table_id, 'pay:' + method)) await db.prepare('INSERT INTO calls(table_id,kind) VALUES(?,?)').run(o.table_id, 'pay:' + method); return { ok: true }; });
 R('POST', '/api/c/reviews', 'public', async ({ b }) => { const o = await orderOf(b.order_id, b.t); if (o.status !== 'paid') throw bad('You can review after payment');

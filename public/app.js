@@ -89,9 +89,7 @@ async function start() {
   $('#nav').innerHTML = tabs.map(([k, l]) => `<button data-act="go" data-k="${k}">${l}</button>`).join(''); go(tab);
 }
 function go(k) { tab = k; document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.k === k)); clearInterval(timer); $('#main').innerHTML = ''; render();
-  if (['dash', 'floor', 'kitchen'].includes(k)) timer = setInterval(render, 4000); }
-
-const views = {
+  if (['dash', 'floor', 'kitchen'].includes(k)) timer = setInterval(render, 4000); }const views = {
   async dash() { const s = await api('stats');
     return `<div class="grid">${[['Customers', s.customers.toLocaleString('en-IN')], ["Today's sales", inr(s.today_sales)], ["Today's orders", s.today_orders], ['Open tables', s.open_tables], ['Avg rating', s.avg_rating ?? '–']]
       .map(([l, v]) => `<div class="card"><div class="mut">${l}</div><div class="big">${esc(v)}</div></div>`).join('')}</div>
@@ -130,8 +128,7 @@ const views = {
     <h3>Refund requests</h3><div class="card scroll"><table><tr><th>Order</th><th>Method</th><th>Amount</th><th>Reason</th><th>Status</th><th></th></tr>${refs.map(x=>`<tr><td>#${x.order_id}</td><td>${esc(x.method)}</td><td>${inr(x.amount)}</td><td>${esc(x.reason)}</td><td>${esc(x.status)}</td><td>${ME.role==='owner'&&['requested','processing'].includes(x.status)?`<button class="btn sm" data-act="refund" data-id="${x.id}" data-status="processed">${x.status==='processing'?'Retry / reconcile':'Process'}</button> ${x.status==='requested'?`<button class="btn sm bad" data-act="refund" data-id="${x.id}" data-status="rejected">Reject</button>`:''}`:''}</td></tr>`).join('')||'<tr><td colspan="6">No refund requests</td></tr>'}</table></div>
     <p class="mut">Retrying a processing UPI refund uses the same Razorpay idempotency key and cannot create a duplicate refund.</p>
     <h3>Credit notes</h3><div class="card scroll"><table><tr><th>Credit note</th><th>Amount</th><th>CGST</th><th>SGST</th><th>Date</th></tr>${credits.map(x=>`<tr><td>${esc(x.credit_note_no)}</td><td>${inr(x.amount)}</td><td>${inr(x.cgst)}</td><td>${inr(x.sgst)}</td><td>${esc(x.created_at)}</td></tr>`).join('')||'<tr><td colspan="5">No credit notes</td></tr>'}</table></div>`;
-  },
-  async reports() { const [r,e,l]=await Promise.all([api('reports/daily'+(reportDay?'?date='+encodeURIComponent(reportDay):'')),api('expenses'),api('loyalty')]); rowMap=new Map();
+  },  async reports() { const [r,e,l]=await Promise.all([api('reports/daily'+(reportDay?'?date='+encodeURIComponent(reportDay):'')),api('expenses'),api('loyalty')]); rowMap=new Map();
     return `<div class="bar"><div><h3>Business performance</h3><p class="mut">Daily sales, recorded expenses and estimated operating result (based on entered stock costs)</p></div><span class="grow"></span><input id="reportDate" type="date" value="${esc(r.date)}" style="max-width:170px"><button class="btn" data-act="loadReport">Refresh</button></div>
     <div class="grid">${[['Gross sales',inr(r.sales)],['Refunds',inr(r.refunds)],['Expenses',inr(r.expenses)],['Ingredient cost',inr(r.cogs)],['Estimated profit',inr(r.estimated_profit)],['Net sales',inr(r.net_sales)],['Orders',r.orders]].map(([k,v])=>`<div class="card"><div class="mut">${k}</div><div class="big">${esc(v)}</div></div>`).join('')}</div>
     <h3>Record business expense</h3><div class="card"><div class="bar"><input id="excat" placeholder="Category (rent, utilities, supplies)" maxlength="40"><input id="exdesc" placeholder="Description" maxlength="160"><input id="examount" type="number" min="0.01" step="0.01" placeholder="Amount ₹" style="max-width:150px"><input id="exdate" type="date" value="${esc(r.date)}" style="max-width:170px"><button class="btn pri" data-act="addExpense">Add expense</button></div></div>
@@ -213,8 +210,50 @@ const A = {
     if (m && m.trim().toLowerCase()==='cash') { await api(`tables/${d.id}/pay`, { method: 'POST', body: { method: 'cash' } }); render(); } else if (m !== null) alert('Only cash can be accepted from this dashboard. Online payments are confirmed automatically by Razorpay.'); },
   async saveRecipe(){await api('recipes',{method:'POST',body:{menu_id:Number($('#rmenu').value),inventory_id:Number($('#ring').value),quantity:Number($('#rqty').value)}});alert('Recipe line saved');},
   async addInv(){await api('inventory',{method:'POST',body:{name:$('#in').value,unit:$('#iu').value,quantity:Number($('#iq').value||0),reorder_level:Number($('#ir').value||0)}});render();},
-  async stock(d){const q=prompt('Stock adjustment (+/- quantity):');if(q===null)return;const reason=prompt('Reason:','Stock count / purchase');await api(`inventory/${d.id}/movement`,{method:'POST',body:{change_qty:Number(q),reason:reason||'Adjustment'}});render();},
-  async showQR(d){const q=await api(`tables/${d.id}/qr`);const w=window.open('','_blank','width=520,height=700');if(!w)throw new Error('Allow popups to view and print QR');w.document.write(`<!doctype html><html><head><title>${esc(q.restaurant_name)} - ${esc(q.table)}</title><style>body{font:16px Arial;text-align:center;padding:30px;color:#211}article{border:2px solid #222;border-radius:20px;padding:26px;max-width:380px;margin:auto}h1{font-size:28px;margin:0 0 8px}h2{font-size:22px;margin:8px}img{width:290px;height:290px}small{word-break:break-all;color:#555}@media print{button{display:none}}</style></head><body><article><h1>${esc(q.restaurant_name)}</h1><h2>TABLE ${esc(q.table)}</h2><img src="${q.dataUrl}" alt="Table QR"><p>Scan to view menu & order</p><small>${esc(q.link)}</small><p><a download="${esc(q.table)}-QR.png" href="${q.dataUrl}">Download QR PNG</a></p><p><button onclick="window.print()">Print QR Card</button></p></article></body></html>`);w.document.close();},
+  async stock(d){const q=prompt('Stock adjustment (+/- quantity):');if(q===null)return;const reason=prompt('Reason:','Stock count / purchase');await api(`inventory/${d.id}/movement`,{method:'POST',body:{change_qty:Number(q),reason:reason||'Adjustment'}});render();},  async showQR(d) {
+    const q = await api(`tables/${d.id}/qr`);
+    const w = window.open('', '_blank', 'width=520,height=700');
+
+    if (!w) throw new Error('Allow popups to view and print QR');
+
+    w.document.write(`<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(q.restaurant_name)} - ${esc(q.table)}</title>
+<style>
+* { box-sizing: border-box; }
+body { font: 16px Arial, sans-serif; text-align: center; padding: 16px; margin: 0; color: #211; background: #f5f2ee; }
+.back { display: block; margin: 0 auto 14px; max-width: 440px; text-align: left; }
+button { font: inherit; padding: 9px 14px; border: 1px solid #aaa; border-radius: 8px; background: #fff; color: #211; cursor: pointer; }
+article { border: 2px solid #222; border-radius: 16px; padding: clamp(14px, 4vw, 24px); width: min(100%, 380px); margin: auto; background: #fff; }
+h1 { font-size: clamp(20px, 5vw, 26px); margin: 0 0 8px; }
+h2 { font-size: 20px; margin: 8px; }
+img { display: block; width: min(62vw, 220px); max-width: 100%; height: auto; aspect-ratio: 1; object-fit: contain; margin: 12px auto; }
+small { display: block; overflow-wrap: anywhere; color: #555; }
+.actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 14px; }
+@media print { body { background: #fff; padding: 0; } .back, .actions { display: none; } article { border: 2px solid #222; } }
+</style>
+</head>
+<body>
+<div class="back"><button type="button" onclick="window.close();setTimeout(()=>{if(!window.closed)history.back()},100)">← Back</button></div>
+<article>
+  <h1>${esc(q.restaurant_name)}</h1>
+  <h2>TABLE ${esc(q.table)}</h2>
+  <img src="${q.dataUrl}" alt="Table QR">
+  <p>Scan to view menu & order</p>
+  <small>${esc(q.link)}</small>
+  <div class="actions">
+    <a download="${esc(q.table)}-QR.png" href="${q.dataUrl}">Download QR PNG</a>
+    <button type="button" onclick="window.print()">Print QR Card</button>
+  </div>
+</article>
+</body>
+</html>`);
+
+    w.document.close();
+  },
   async uploadBackground(){const f=$('#bgfile').files[0];if(!f)return alert('Choose an image first');if(f.size>3500000)return alert('Image must be smaller than 3.5 MB');const data=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f)});await api('settings/background',{method:'POST',body:{mime:f.type,data}});alert('Background uploaded');render();},
   async clearBackground(){await api('settings',{method:'PUT',body:{background_image:''}});alert('Background setting cleared.');render();},
   async uploadStaffBackground(){const f=$('#staffbgfile').files[0];if(!f)return alert('Choose an image first');if(f.size>3500000)return alert('Image must be smaller than 3.5 MB');const data=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(f)});await api('settings/staff-background',{method:'POST',body:{mime:f.type,data}});alert('Staff background uploaded');ME=await api('me');start();render();},
@@ -243,7 +282,7 @@ const A = {
   async addU() { await api('users', { method: 'POST', body: { username: $('#nu').value, password: $('#np').value, role: $('#nr').value } }); render(); },
   async loyaltyPermission(d){const el=document.querySelector(`[data-act="loyaltyPermission"][data-id="${d.id}"]`);await api(`users/${d.id}/loyalty-permission`,{method:'PATCH',body:{enabled:el.checked?1:0}});alert('Staff loyalty approval permission updated.');},
   async approveLoyalty(d){if(!confirm('Have you personally verified the customer mobile number? Approve this redemption? Points will be deducted and the current order total reduced.'))return;await api(`loyalty/redemptions/${d.id}/approve`,{method:'POST',body:{}});alert('Redemption approved.');render();},
-  async rejectLoyalty(d){if(!confirm('Reject this redemption request?'))return;await api(`loyalty/redemptions/${d.id}/reject`,{method:'POST',body:{}});render();},
+  async rejectLoyalty(d){if(!confirm('Reject this redemption request?'))return;await api(`loyalty/redemptions/${d.id}/reject`,{method:'POST',body:{}});alert('Redemption rejected.');render();},
   async delU(d) { if (confirm('Remove this user?')) { await api('users/' + d.id, { method: 'DELETE' }); render(); } },
   async rot(d) { if (confirm('Old QR for this table will stop working. Continue?')) { await api(`tables/${d.id}/rotate`, { method: 'POST' }); render(); } },
   async addTable() { const label = $('#newTableLabel').value.trim(); if (!label) return alert('Enter a table label'); await api('tables',{method:'POST',body:{label}}); render(); },

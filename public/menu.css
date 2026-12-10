@@ -49,3 +49,39 @@ body[data-theme="midnight"]{--or:#6e63d7;--line:#d8d5ea;--bg:#f3f2f9}
 .order-timer{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;margin:12px 0;border-radius:12px;background:#fff3e6;color:#6b3518}.order-timer b{font-size:1.35rem;font-variant-numeric:tabular-nums}.timer-expired{color:#b42318}
 
 .payment-choice{transition:background .15s ease,color .15s ease,border-color .15s ease}.payment-choice:hover{background:#8a451f!important;color:#fff!important}.payment-choice.selected{background:#8a451f!important;color:#fff!important;border:2px solid #5f2d12;box-shadow:0 0 0 3px rgba(138,69,31,.18)}
+
+/* Mobile-first hardening for guest ordering */
+html{width:100%;max-width:100%;overflow-x:hidden;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{width:100%;max-width:100%;min-width:0;overflow-x:hidden}
+#app,main,.box,.item,.popular,.bottom{min-width:0}
+img,svg,video,canvas{max-width:100%;height:auto}
+button,.btn{min-height:42px;touch-action:manipulation}
+input,select,textarea{min-width:0;max-width:100%;font-size:16px}
+.item{overflow-wrap:anywhere}.item>*{min-width:0}.item>div:first-child{flex:1 1 auto}.q{flex:0 0 auto}
+.q button{width:36px;height:36px;min-width:36px;min-height:36px}
+.cats{-webkit-overflow-scrolling:touch;scrollbar-width:thin;overscroll-behavior-x:contain}
+.bottom{padding-bottom:max(12px,env(safe-area-inset-bottom));z-index:8}
+.customer-invoice-dialog{max-width:calc(100vw - 16px);overflow:auto;overscroll-behavior:contain}
+.customer-invoice{min-width:0;max-width:100%}.ci-table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.ci-table table{min-width:0}.ci-actions button{min-height:40px}.box{overflow-wrap:anywhere}
+@media(max-width:640px){
+ body{padding-bottom:calc(178px + env(safe-area-inset-bottom))}
+ header{gap:8px;min-height:54px}.cats{gap:7px;padding-bottom:12px}
+ .cats button{padding:8px 13px;min-height:40px;font-size:14px}
+ .popular{margin:10px}.popular h2{font-size:18px}
+ .item{margin:7px 10px;padding:11px;gap:8px;border-radius:12px}
+ .item>div:first-child{min-width:0}.item h3,.item h4,.item b{overflow-wrap:anywhere}
+ .item .mut{line-height:1.4}.price{white-space:nowrap;margin-left:8px}
+ .q{gap:6px}.q button{width:34px;height:34px;min-width:34px}
+ .bottom{padding:10px 12px calc(10px + env(safe-area-inset-bottom))}.bottom .btn{min-height:46px}
+ .box{margin:10px;padding:13px}
+ .customer-invoice-dialog{width:100vw!important;max-width:100vw!important;max-height:100dvh!important;height:auto;margin:auto 0 0;border-radius:16px 16px 0 0!important}
+ .customer-invoice{margin:0;padding:12px;border-radius:0}.ci-head{gap:8px}
+ .ci-head img{width:52px;height:52px}.ci-head>div:nth-child(2){flex:1 1 calc(100% - 65px);min-width:0}
+ .ci-head h1{font-size:17px;overflow-wrap:anywhere}.ci-badge{width:100%;text-align:left}
+ .ci-meta{gap:7px}.ci-actions{position:sticky;top:0;background:#f7f3ed;padding:4px 0;z-index:2}
+ .ci-actions button{min-width:0;white-space:normal}.ci-table{width:100%;max-width:100%}
+ .ci-table th,.ci-table td{white-space:nowrap}.ci-total{width:100%;max-width:100%}
+}
+@media(max-width:380px){.item{padding:9px;gap:6px}.q{gap:4px}.q button{width:31px;height:31px;min-width:31px}.price{font-size:14px}.ci-actions{grid-template-columns:1fr 1fr}}
+@media(hover:none){.item:active{transform:none}}
